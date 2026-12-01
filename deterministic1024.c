@@ -42,14 +42,19 @@ int falcon_det1024_sign_compressed(void *sig, size_t *sig_len,
 		return FALCON_ERR_FORMAT;
 	}
 
-	// SHAKE(logn || privkey || data), set to output mode.
+	falcon_det1024_write_salt(salt, FALCON_DET1024_CURRENT_SALT_VERSION);
+
+	// SHAKE(logn || privkey || data), set to output mode. Salt versions
+	// above 0 add the salt after logn, so that signing the same data
+	// under two salt versions never reuses the sampler's randomness.
 	shake256_init(&detrng);
 	shake256_inject(&detrng, logn, 1);
+	if (FALCON_DET1024_CURRENT_SALT_VERSION != 0) {
+		shake256_inject(&detrng, salt, 40);
+	}
 	shake256_inject(&detrng, privkey, FALCON_DET1024_PRIVKEY_SIZE);
 	shake256_inject(&detrng, data, data_len);
 	shake256_flip(&detrng);
-
-	falcon_det1024_write_salt(salt, FALCON_DET1024_CURRENT_SALT_VERSION);
 
 	// SHAKE(salt || data), still in input mode.
 	shake256_init(&hd);
