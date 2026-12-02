@@ -26,13 +26,32 @@ void falcon_det512_write_salt(uint8_t dst[40], uint8_t salt_version) {
 	memcpy(dst+2, falcon_det512_salt_rest, 38);
 }
 
+// Seed the sampler's RNG with SHAKE(logn || privkey || data), set to output
+// mode. Salt versions above 0 put 0x00 || salt_version in front, so that
+// signing the same data under two salt versions never reuses the sampler's
+// randomness. No logn is 0x00, so no two versions share an input.
+void falcon_det512_seed_sampler(shake256_context *rng, const void *privkey,
+	const void *data, size_t data_len, uint8_t salt_version) {
+
+	uint8_t logn[1] = {FALCON_DET512_LOGN};
+
+	shake256_init(rng);
+	if (salt_version != 0) {
+		uint8_t prefix[2] = {0x00, salt_version};
+		shake256_inject(rng, prefix, 2);
+	}
+	shake256_inject(rng, logn, 1);
+	shake256_inject(rng, privkey, FALCON_DET512_PRIVKEY_SIZE);
+	shake256_inject(rng, data, data_len);
+	shake256_flip(rng);
+}
+
 int falcon_det512_sign_compressed(void *sig, size_t *sig_len,
 	const void *privkey, const void *data, size_t data_len) {
 
 	shake256_context detrng;
 	shake256_context hd;
 	uint8_t tmpsd[FALCON_TMPSIZE_SIGNDYN(FALCON_DET512_LOGN)];
-	uint8_t logn[1] = {FALCON_DET512_LOGN};
 	uint8_t salt[40];
 
 	size_t saltedsig_len = FALCON_SIG_COMPRESSED_MAXSIZE(FALCON_DET512_LOGN);
@@ -42,19 +61,10 @@ int falcon_det512_sign_compressed(void *sig, size_t *sig_len,
 		return FALCON_ERR_FORMAT;
 	}
 
-	falcon_det512_write_salt(salt, FALCON_DET512_CURRENT_SALT_VERSION);
+	falcon_det512_seed_sampler(&detrng, privkey, data, data_len,
+		FALCON_DET512_CURRENT_SALT_VERSION);
 
-	// SHAKE(logn || privkey || data), set to output mode. Salt versions
-	// above 0 add the salt after logn, so that signing the same data
-	// under two salt versions never reuses the sampler's randomness.
-	shake256_init(&detrng);
-	shake256_inject(&detrng, logn, 1);
-	if (FALCON_DET512_CURRENT_SALT_VERSION != 0) {
-		shake256_inject(&detrng, salt, 40);
-	}
-	shake256_inject(&detrng, privkey, FALCON_DET512_PRIVKEY_SIZE);
-	shake256_inject(&detrng, data, data_len);
-	shake256_flip(&detrng);
+	falcon_det512_write_salt(salt, FALCON_DET512_CURRENT_SALT_VERSION);
 
 	// SHAKE(salt || data), still in input mode.
 	shake256_init(&hd);

@@ -25,7 +25,7 @@ extern "C" {
 
 // This version should be incremented upon any functional
 // (input-output) changes to the signing algorithm. For versions
-// above 0, the salt is also part of the sampler's seed.
+// above 0, the salt version is also part of the sampler's seed.
 #define FALCON_DET1024_CURRENT_SALT_VERSION 0
 
 /*
@@ -195,7 +195,7 @@ int falcon_det1024_s1_coeffs(int16_t *s1, const uint16_t *h, const uint16_t *c, 
 
 // This version should be incremented upon any functional
 // (input-output) changes to the signing algorithm. For versions
-// above 0, the salt is also part of the sampler's seed.
+// above 0, the salt version is also part of the sampler's seed.
 #define FALCON_DET512_CURRENT_SALT_VERSION 0
 
 int falcon_det512_keygen(shake256_context *rng, void *privkey, void *pubkey);
