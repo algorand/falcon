@@ -33,13 +33,12 @@ void falcon_det1024_write_salt(uint8_t dst[40], uint8_t salt_version) {
 void falcon_det1024_seed_sampler(shake256_context *rng, const void *privkey,
 	const void *data, size_t data_len, uint8_t salt_version) {
 
-	uint8_t logn[1] = {FALCON_DET1024_LOGN};
-
 	shake256_init(rng);
 	if (salt_version != 0) {
 		uint8_t prefix[2] = {0x00, salt_version};
 		shake256_inject(rng, prefix, 2);
 	}
+	uint8_t logn[1] = {FALCON_DET1024_LOGN};
 	shake256_inject(rng, logn, 1);
 	shake256_inject(rng, privkey, FALCON_DET1024_PRIVKEY_SIZE);
 	shake256_inject(rng, data, data_len);
