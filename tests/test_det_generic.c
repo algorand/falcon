@@ -31,6 +31,14 @@
 typedef int (*det_keygen_fn)(shake256_context *rng, void *privkey, void *pubkey);
 typedef int (*det_sign_compressed_fn)(void *sig, size_t *sig_len,
 	const void *privkey, const void *data, size_t data_len);
+typedef void (*det_seed_sampler_fn)(shake256_context *rng, const void *privkey,
+	const void *data, size_t data_len, uint8_t salt_version);
+
+// Internal to the deterministic sources; not declared in deterministic.h.
+void falcon_det1024_seed_sampler(shake256_context *rng, const void *privkey,
+	const void *data, size_t data_len, uint8_t salt_version);
+void falcon_det512_seed_sampler(shake256_context *rng, const void *privkey,
+	const void *data, size_t data_len, uint8_t salt_version);
 
 // Copied from test_falcon.c
 static size_t
@@ -328,6 +336,62 @@ test_cross_family(void)
 	printf(" done.\n");
 }
 
+#define NUM_SEED 16
+
+// The sampler is seeded with SHAKE(logn || privkey || data) for salt version
+// 0, and with 0x00 || version in front of that input for any later version.
+// Versions 9 and 10 equal the logn values.
+static void
+test_seed_sampler(unsigned logn, det_seed_sampler_fn det_seed_sampler)
+{
+	static const uint8_t versions[] = {0, 1, 9, 10, 255};
+	uint8_t privkey[FALCON_PRIVKEY_SIZE(MAX_LOGN)];
+	uint8_t data[NUM_SEED];
+	uint8_t logn_byte = (uint8_t)logn;
+	size_t privkey_len = FALCON_PRIVKEY_SIZE(logn);
+	size_t data_len, u;
+
+	printf("Deterministic logn=%u sampler seed per salt version: ", logn);
+	fflush(stdout);
+
+	for (data_len = 0; data_len < NUM_SEED; data_len++) {
+		shake256_context rng, ref;
+		char seed[16];
+
+		// The seed only hashes the key bytes, so any bytes will do.
+		snprintf(seed, sizeof seed, "seed-%04zu", data_len);
+		shake256_init_prng_from_seed(&rng, seed, strlen(seed));
+		shake256_extract(&rng, privkey, privkey_len);
+		shake256_extract(&rng, data, data_len);
+
+		for (u = 0; u < sizeof versions; u++) {
+			uint8_t prefix[2] = {0x00, versions[u]};
+			uint8_t det_out[64], ref_out[64];
+
+			det_seed_sampler(&rng, privkey, data, data_len, versions[u]);
+			shake256_extract(&rng, det_out, sizeof det_out);
+
+			shake256_init(&ref);
+			if (versions[u] != 0) {
+				shake256_inject(&ref, prefix, 2);
+			}
+			shake256_inject(&ref, &logn_byte, 1);
+			shake256_inject(&ref, privkey, privkey_len);
+			shake256_inject(&ref, data, data_len);
+			shake256_flip(&ref);
+			shake256_extract(&ref, ref_out, sizeof ref_out);
+
+			if (memcmp(det_out, ref_out, sizeof ref_out) != 0) {
+				fail(logn, data_len, "sampler seed mismatch for salt version", versions[u]);
+			}
+		}
+
+		printf(".");
+		fflush(stdout);
+	}
+	printf(" done.\n");
+}
+
 int
 main(void)
 {
@@ -338,6 +402,8 @@ main(void)
 		falcon_det512_keygen, falcon_det512_sign_compressed,
 		FALCON_DET512_KAT);
 	test_cross_family();
+	test_seed_sampler(10, falcon_det1024_seed_sampler);
+	test_seed_sampler(9, falcon_det512_seed_sampler);
 	printf("All generic-API cross-checks pass.\n");
 	return 0;
 }

@@ -26,13 +26,31 @@ void falcon_det1024_write_salt(uint8_t dst[40], uint8_t salt_version) {
 	memcpy(dst+2, falcon_det1024_salt_rest, 38);
 }
 
+// Seed the sampler's RNG with SHAKE(logn || privkey || data), set to output
+// mode. Salt versions above 0 put 0x00 || salt_version in front, so that
+// signing the same data under two salt versions never reuses the sampler's
+// randomness. No logn is 0x00, so no two versions share an input.
+void falcon_det1024_seed_sampler(shake256_context *rng, const void *privkey,
+	const void *data, size_t data_len, uint8_t salt_version) {
+
+	shake256_init(rng);
+	if (salt_version != 0) {
+		uint8_t prefix[2] = {0x00, salt_version};
+		shake256_inject(rng, prefix, 2);
+	}
+	uint8_t logn[1] = {FALCON_DET1024_LOGN};
+	shake256_inject(rng, logn, 1);
+	shake256_inject(rng, privkey, FALCON_DET1024_PRIVKEY_SIZE);
+	shake256_inject(rng, data, data_len);
+	shake256_flip(rng);
+}
+
 int falcon_det1024_sign_compressed(void *sig, size_t *sig_len,
 	const void *privkey, const void *data, size_t data_len) {
 
 	shake256_context detrng;
 	shake256_context hd;
 	uint8_t tmpsd[FALCON_TMPSIZE_SIGNDYN(FALCON_DET1024_LOGN)];
-	uint8_t logn[1] = {FALCON_DET1024_LOGN};
 	uint8_t salt[40];
 
 	size_t saltedsig_len = FALCON_SIG_COMPRESSED_MAXSIZE(FALCON_DET1024_LOGN);
@@ -42,12 +60,8 @@ int falcon_det1024_sign_compressed(void *sig, size_t *sig_len,
 		return FALCON_ERR_FORMAT;
 	}
 
-	// SHAKE(logn || privkey || data), set to output mode.
-	shake256_init(&detrng);
-	shake256_inject(&detrng, logn, 1);
-	shake256_inject(&detrng, privkey, FALCON_DET1024_PRIVKEY_SIZE);
-	shake256_inject(&detrng, data, data_len);
-	shake256_flip(&detrng);
+	falcon_det1024_seed_sampler(&detrng, privkey, data, data_len,
+		FALCON_DET1024_CURRENT_SALT_VERSION);
 
 	falcon_det1024_write_salt(salt, FALCON_DET1024_CURRENT_SALT_VERSION);
 
