@@ -1,68 +1,57 @@
-# Build environment for Anthropic's OSS Scanner (https://red.anthropic.com/oss-scanner).
+# Build environment for Anthropic's OSS Scanner (https://github.com/anthropics/oss-scanner).
+# The scanner builds this with the repository checkout as the build context, then runs its security audit inside
+# the resulting image with no network access, so everything the audit might need is installed here.
 #
-# Builds the Falcon C library, its five test drivers and the cgo Go bindings the same way CI builds
-# them, with debug information added. The scanner runs this file with the repository as the build
-# context. Network access is available while this file runs and is removed before the analysis, so
-# anything the analysis might need has to be installed here.
+# Same base image as go-algorand's .oss-scanner/Dockerfile: go-algorand is this library's consumer, and its Go
+# toolchain compiles these C sources through cgo. Keep the Go version in sync with go-algorand's.
+FROM golang:1.27.4-bookworm
 
-FROM debian:bookworm
+# The C compiler is gcc throughout: it is what Go's cgo uses by default on Linux, so it is the compiler that
+# builds this code for an Algorand node. (The Makefile's own default is clang; the build below overrides it.)
+# CGO_ENABLED is set rather than left to its default, which silently becomes 0 when no C compiler is found;
+# falcon.go imports "C", so the package would then build empty and its tests would pass without running.
+# GOTOOLCHAIN=local stops Go from trying to download another toolchain once offline.
+ENV DEBIAN_FRONTEND=noninteractive \
+    CGO_ENABLED=1 \
+    GOTOOLCHAIN=local
 
-ENV DEBIAN_FRONTEND=noninteractive
-
-# clang and make build the C library; coreutils supplies the expand/unexpand that
-# scripts/gen_deterministic.sh uses if make decides to regenerate deterministic*.c.
+# Tools for the audit, none of them needed by the build: gdb, and clang with its sanitizer runtimes and
+# llvm-symbolizer as a second compiler. gcc's own ASan and UBSan runtimes come with the base image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates clang make git curl coreutils \
+      clang gdb libclang-rt-14-dev llvm \
     && rm -rf /var/lib/apt/lists/*
 
-# go.mod requires Go >= 1.24 for the cgo bindings; Debian bookworm ships 1.19, so take the
-# toolchain from upstream. GOTOOLCHAIN=local keeps Go from trying to fetch another one later,
-# when there is no network.
-ARG GO_VERSION=1.27.4
-RUN set -eux; \
-    arch="$(dpkg --print-architecture)"; \
-    curl -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz"; \
-    tar -C /usr/local -xzf /tmp/go.tar.gz; \
-    rm /tmp/go.tar.gz
-
-# CGO_ENABLED and CC are set explicitly. Go defaults CC to gcc, which is not installed here, and a
-# missing C compiler makes it turn cgo off rather than fail -- which would drop falcon.go from the
-# package entirely, since it imports "C", and leave the bindings unbuilt and unanalysed.
-ENV PATH=/usr/local/go/bin:/go/bin:$PATH \
-    GOPATH=/go \
-    GOTOOLCHAIN=local \
-    CGO_ENABLED=1 \
-    CC=clang
-
-# Scanner contract: the checkout lives inside the image, at /src.
 COPY . /src
 WORKDIR /src
 
-# Build the library and the test drivers. CFLAGS repeats the Makefile's own flags and adds -g and
-# frame pointers so a crash can be symbolised. Leave config.h alone: it pins FALCON_FPEMU=1 with
-# FALCON_FPNATIVE, FALCON_AVX2 and FALCON_FMA at 0, and deterministic signing depends on that.
+# The C library and its five test drivers, with the Makefile's flags plus debug information and frame pointers.
+# config.h is left as it is: it pins FALCON_FPEMU=1 with FALCON_FPNATIVE, FALCON_AVX2 and FALCON_FMA at 0, and
+# deterministic signing depends on that.
 RUN make -j"$(nproc)" \
-      CC=clang \
-      LD=clang \
-      CFLAGS="-Wall -Wextra -Wshadow -Wundef -O3 -g -fno-omit-frame-pointer" \
-      LIBS="-lm"
+      CC=gcc \
+      LD=gcc \
+      CFLAGS="-Wall -Wextra -Wshadow -Wundef -O3 -g -fno-omit-frame-pointer"
 
-# Run the suites CI runs. Failures belong in the build log but must not abort the build.
-RUN set -x; \
-    ./tests/test_deterministic1024 || echo "WARNING: tests/test_deterministic1024 failed"; \
-    ./tests/test_deterministic512  || echo "WARNING: tests/test_deterministic512 failed"; \
-    ./tests/test_det_generic       || echo "WARNING: tests/test_det_generic failed"; \
-    ./tests/test_falcon            || echo "WARNING: tests/test_falcon failed"; \
-    ./tests/speed 1                || echo "WARNING: tests/speed failed"
-
-# Guard the cgo setting described above: without this, a toolchain change turns the Go half of this
-# project into an empty package and nothing visibly fails. A broken environment should fail here.
-RUN test "$(go env CGO_ENABLED)" = 1 || { echo "cgo is disabled: falcon.go would not be built"; exit 1; }
+# The Go package, compiled exactly as a Go program that imports it compiles it: the flags are the #cgo line of
+# falcon.go (-O3 -fomit-frame-pointer) after Go's default -g -O2. Fail the image if the cgo half is not built.
+RUN test "$(go env CGO_ENABLED)" = 1 && test "$(go env CC)" = gcc \
+    && test "$(go list -f '{{len .CgoFiles}}' .)" = 1 \
+    || { echo "cgo is off or not using gcc: falcon.go would not be built as shipped"; exit 1; }
 RUN go build ./...
 
-# Run the bindings' tests. This also warms the Go build cache, so `go test ./...` works later with
-# no network; the module has no external dependencies to fetch. Test failures stay non-fatal.
-RUN go test ./... || echo "WARNING: go test reported failures"
+# Run what CI runs (.github/workflows/test.yml). This also puts the test binary in the Go build cache for the
+# offline audit. Failures are reported but do not fail the image.
+RUN make check-gen CC=gcc \
+    || echo "WARNING: deterministic*.c are out of sync with deterministic.c.tmpl"
+RUN for t in test_deterministic1024 test_deterministic512 test_det_generic test_falcon "speed 1"; do \
+      ./tests/$t || echo "WARNING: tests/$t failed"; \
+    done
+RUN go test -count=1 ./... \
+    || echo "WARNING: go test reported failures"
 
-# Confirm the generated sources still match the template. Informational only.
-RUN make check-gen || echo "WARNING: deterministic*.c are out of sync with deterministic.c.tmpl"
+# Reproducers and patches written during the audit must also build with the network disabled. The module has
+# no dependencies, so nothing needs fetching; this makes an accidental fetch fail at once instead of hanging.
+ENV GOPROXY=off \
+    GOSUMDB=off
+
+CMD ["bash"]
