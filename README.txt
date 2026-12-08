@@ -58,8 +58,7 @@ an external application needs to use.
 For research purposes, the inner API is documented in "inner.h". This
 API gives access to many internal functions that perform some elementary
 operations used in Falcon. That API also has some non-obvious
-requirements, such as alignment on temporary buffers, or the need to
-adjust FPU precision on 32-bit x86 systems.
+requirements, such as alignment on temporary buffers.
 
 
 LICENSE

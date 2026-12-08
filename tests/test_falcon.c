@@ -4997,10 +4997,6 @@ test_speed(void)
 int
 main(void)
 {
-	unsigned old;
-
-	old = set_fpu_cw(2);
-
 	test_SHAKE256();
 	test_codec();
 	test_vrfy();
@@ -5016,6 +5012,5 @@ main(void)
 	test_nist_KAT(10, "affdeb3aa83bf9a2039fa9c17d65fd3e3b9828e2");
 	/* test_speed(); */
 
-	set_fpu_cw(old);
 	return 0;
 }
