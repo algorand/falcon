@@ -2205,13 +2205,6 @@ poly_sub_scaled_ntt(uint32_t *restrict F, size_t Flen, size_t Fstride,
 
 /* ==================================================================== */
 
-#if FALCON_KG_CHACHA20  // yyyKG_CHACHA20+1
-
-#define RNG_CONTEXT   prng
-#define get_rng_u64   prng_get_u64
-
-#else  // yyyKG_CHACHA20+0
-
 #define RNG_CONTEXT   inner_shake256_context
 
 /*
@@ -2252,8 +2245,6 @@ get_rng_u64(inner_shake256_context *rng)
 		| ((uint64_t)tmp[7] << 56);
 #endif  // yyyLE-
 }
-
-#endif  // yyyKG_CHACHA20-
 
 /*
  * Table below incarnates a discrete Gaussian distribution:
@@ -4159,17 +4150,9 @@ Zf(keygen)(inner_shake256_context *rng,
 	size_t n, u;
 	uint16_t *h2, *tmp2;
 	RNG_CONTEXT *rc;
-#if FALCON_KG_CHACHA20  // yyyKG_CHACHA20+1
-	prng p;
-#endif  // yyyKG_CHACHA20-
 
 	n = MKN(logn);
-#if FALCON_KG_CHACHA20  // yyyKG_CHACHA20+1
-	Zf(prng_init)(&p, rng);
-	rc = &p;
-#else // yyyKG_CHACHA20+0
 	rc = rng;
-#endif  // yyyKG_CHACHA20-
 
 	/*
 	 * We need to generate f and g randomly, until we find values
