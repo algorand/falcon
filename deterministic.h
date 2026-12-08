@@ -32,8 +32,7 @@ extern "C" {
  *
  * The source of randomness is the provided SHAKE256 context *rng,
  * which must have been already initialized, seeded, and set to output
- * mode (see shake256_init_prng_from_seed() and
- * shake256_init_prng_from_system()).
+ * mode (see shake256_init_prng_from_seed()).
  *
  * The private key is written in the buffer pointed to by privkey.
  * The size of that buffer must be FALCON_DET1024_PRIVKEY_SIZE bytes.

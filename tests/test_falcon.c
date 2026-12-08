@@ -3603,7 +3603,6 @@ test_sign_self(const int8_t *f, const int8_t *g,
 	uint16_t *h, *hm, *hm2;
 	int16_t *sig;
 	uint8_t *tt;
-	fpr *expanded_key;
 
 	n = (size_t)1 << logn;
 	h = (uint16_t *)tmp;
@@ -3656,33 +3655,6 @@ test_sign_self(const int8_t *f, const int8_t *g,
 		}
 	}
 
-	expanded_key = (fpr *)tt;
-	tt = (uint8_t *)expanded_key + (8 * logn + 40) * n;
-	Zf(expand_privkey)(expanded_key, f, g, F, G, logn, tt);
-
-	for (i = 0; i < 100; i ++) {
-		uint8_t msg[50];  /* nonce + plain */
-		inner_shake256_context sc;
-
-		inner_shake256_extract(&rng, msg, sizeof msg);
-
-		inner_shake256_init(&sc);
-		inner_shake256_inject(&sc, msg, sizeof msg);
-		inner_shake256_flip(&sc);
-		Zf(hash_to_point_vartime)(&sc, hm, logn);
-		Zf(sign_tree)(sig, &rng, expanded_key, hm, logn, tt);
-
-		if (!Zf(verify_raw)(hm, sig, h, logn, tt)) {
-			fprintf(stderr, "self signature (dyn) not verified\n");
-			exit(EXIT_FAILURE);
-		}
-
-		if (i % 10 == 0) {
-			printf(".");
-			fflush(stdout);
-		}
-	}
-
 	printf(" ");
 	fflush(stdout);
 }
@@ -3717,8 +3689,8 @@ test_keygen_inner(unsigned logn, uint8_t *tmp)
 {
 	size_t n;
 	int8_t *f, *g, *F, *G;
-	uint16_t *h, *hm, *h2;
-	int16_t *sig, *s1;
+	uint16_t *h, *hm;
+	int16_t *sig;
 	uint8_t *tt;
 	int i;
 	inner_shake256_context rng;
@@ -3740,11 +3712,9 @@ test_keygen_inner(unsigned logn, uint8_t *tmp)
 	F = g + n;
 	G = F + n;
 	h = (uint16_t *)(G + n);
-	h2 = h + n;
-	hm = h2 + n;
+	hm = h + n;
 	sig = (int16_t *)(hm + n);
-	s1 = sig + n;
-	tt = (uint8_t *)(s1 + n);
+	tt = (uint8_t *)(sig + n);
 	if (logn == 1) {
 		tt += 4;
 	}
@@ -3760,21 +3730,12 @@ test_keygen_inner(unsigned logn, uint8_t *tmp)
 		inner_shake256_inject(&sc, msg, sizeof msg);
 		inner_shake256_flip(&sc);
 		Zf(hash_to_point_vartime)(&sc, hm, logn);
-		do {
-			Zf(sign_dyn)(sig, &rng, f, g, F, G, hm, logn, tt);
-			memcpy(s1, tt, n * sizeof *s1);
-		} while (!Zf(is_invertible)(sig, logn, tt));
+		Zf(sign_dyn)(sig, &rng, f, g, F, G, hm, logn, tt);
 		Zf(to_ntt_monty)(h, logn);
 		if (!Zf(verify_raw)(hm, sig, h, logn, tt)) {
 			fprintf(stderr, "self signature not verified\n");
 			exit(EXIT_FAILURE);
 		}
-		if (!Zf(verify_recover)(h2, hm, s1, sig, logn, tt)) {
-			fprintf(stderr, "self signature recovery failed\n");
-			exit(EXIT_FAILURE);
-		}
-		Zf(to_ntt_monty)(h2, logn);
-		check_eq(h, h2, n * sizeof *h, "recovered public key");
 
 		printf(".");
 		fflush(stdout);
@@ -3800,15 +3761,37 @@ test_keygen(void)
 	fflush(stdout);
 }
 
+/*
+ * Sign the provided data with a fresh nonce obtained from the RNG: this
+ * is falcon_sign_dyn_finish() with the nonce generation and the hashing
+ * of the data done here.
+ */
+static int
+sign_dyn_oneshot(shake256_context *rng,
+	void *sig, size_t *sig_len, int sig_type,
+	const void *privkey, size_t privkey_len,
+	const void *data, size_t data_len,
+	void *tmp, size_t tmp_len)
+{
+	shake256_context hd;
+	uint8_t nonce[40];
+
+	shake256_extract(rng, nonce, 40);
+	shake256_init(&hd);
+	shake256_inject(&hd, nonce, 40);
+	shake256_inject(&hd, data, data_len);
+	return falcon_sign_dyn_finish(rng, sig, sig_len, sig_type,
+		privkey, privkey_len, &hd, nonce, tmp, tmp_len);
+}
+
 static void
 test_external_API_inner(unsigned logn, shake256_context *rng)
 {
 	int i;
-	void *pubkey, *pubkey2, *privkey, *sig, *sigpad, *sigct, *expkey;
+	void *pubkey, *privkey, *sig, *sigpad, *sigct;
 	size_t pubkey_len, privkey_len, sig_len, sigpad_len, sigct_len;
-	size_t expkey_len;
-	uint8_t *tmpkg, *tmpmp, *tmpsd, *tmpst, *tmpvv, *tmpek;
-	size_t tmpkg_len, tmpmp_len, tmpsd_len, tmpst_len, tmpvv_len, tmpek_len;
+	uint8_t *tmpkg, *tmpsd, *tmpvv;
+	size_t tmpkg_len, tmpsd_len, tmpvv_len;
 
 	printf("[%u]", logn);
 	fflush(stdout);
@@ -3818,29 +3801,20 @@ test_external_API_inner(unsigned logn, shake256_context *rng)
 	sig_len = FALCON_SIG_COMPRESSED_MAXSIZE(logn);
 	sigpad_len = FALCON_SIG_PADDED_SIZE(logn);
 	sigct_len = FALCON_SIG_CT_SIZE(logn);
-	expkey_len = FALCON_EXPANDEDKEY_SIZE(logn);
 
 	pubkey = xmalloc(pubkey_len);
-	pubkey2 = xmalloc(pubkey_len);
 	privkey = xmalloc(privkey_len);
 	sig = xmalloc(sig_len);
 	sigpad = xmalloc(sig_len);
 	sigct = xmalloc(sigct_len);
-	expkey = xmalloc(expkey_len);
 
 	tmpkg_len = FALCON_TMPSIZE_KEYGEN(logn);
-	tmpmp_len = FALCON_TMPSIZE_MAKEPUB(logn);
 	tmpsd_len = FALCON_TMPSIZE_SIGNDYN(logn);
-	tmpst_len = FALCON_TMPSIZE_SIGNTREE(logn);
 	tmpvv_len = FALCON_TMPSIZE_VERIFY(logn);
-	tmpek_len = FALCON_TMPSIZE_EXPANDPRIV(logn);
 
 	tmpkg = xmalloc(tmpkg_len);
-	tmpmp = xmalloc(tmpmp_len);
 	tmpsd = xmalloc(tmpsd_len);
-	tmpst = xmalloc(tmpst_len);
 	tmpvv = xmalloc(tmpvv_len);
-	tmpek = xmalloc(tmpek_len);
 
 	for (i = 0; i < 12; i ++) {
 		int r;
@@ -3853,15 +3827,6 @@ test_external_API_inner(unsigned logn, shake256_context *rng)
 			fprintf(stderr, "keygen failed: %d\n", r);
 			exit(EXIT_FAILURE);
 		}
-		memset(pubkey2, 0xFF, pubkey_len);
-		r = falcon_make_public(pubkey2, pubkey_len,
-			privkey, privkey_len, tmpmp, tmpmp_len);
-		if (r != 0) {
-			fprintf(stderr, "makepub failed: %d\n", r);
-			exit(EXIT_FAILURE);
-		}
-		check_eq(pubkey, pubkey2, pubkey_len, "pub / repub");
-
 		r = falcon_get_logn(pubkey, pubkey_len);
 		if (r != (int)logn) {
 			fprintf(stderr, "get_logn failed: %d\n", r);
@@ -3870,8 +3835,8 @@ test_external_API_inner(unsigned logn, shake256_context *rng)
 
 		sig_len = FALCON_SIG_COMPRESSED_MAXSIZE(logn);
 		memset(sig, 0, sig_len);
-		r = falcon_sign_dyn(rng, sig, &sig_len, FALCON_SIG_COMPRESSED,
-			privkey, privkey_len,
+		r = sign_dyn_oneshot(rng, sig, &sig_len,
+			FALCON_SIG_COMPRESSED, privkey, privkey_len,
 			"data1", 5, tmpsd, tmpsd_len);
 		if (r != 0) {
 			fprintf(stderr, "sign_dyn failed: %d\n", r);
@@ -3902,8 +3867,8 @@ test_external_API_inner(unsigned logn, shake256_context *rng)
 
 		sigpad_len = FALCON_SIG_PADDED_SIZE(logn);
 		memset(sigpad, 0, sigpad_len);
-		r = falcon_sign_dyn(rng, sigpad, &sigpad_len, FALCON_SIG_PADDED,
-			privkey, privkey_len,
+		r = sign_dyn_oneshot(rng, sigpad, &sigpad_len,
+			FALCON_SIG_PADDED, privkey, privkey_len,
 			"data1", 5, tmpsd, tmpsd_len);
 		if (r != 0) {
 			fprintf(stderr, "sign_dyn(padded) failed: %d\n", r);
@@ -3933,8 +3898,8 @@ test_external_API_inner(unsigned logn, shake256_context *rng)
 
 		sigct_len = FALCON_SIG_CT_SIZE(logn);
 		memset(sigct, 0, sigct_len);
-		r = falcon_sign_dyn(rng, sigct, &sigct_len, FALCON_SIG_CT,
-			privkey, privkey_len,
+		r = sign_dyn_oneshot(rng, sigct, &sigct_len,
+			FALCON_SIG_CT, privkey, privkey_len,
 			"data1", 5, tmpsd, tmpsd_len);
 		if (r != 0) {
 			fprintf(stderr, "sign_dyn(ct) failed: %d\n", r);
@@ -3962,108 +3927,18 @@ test_external_API_inner(unsigned logn, shake256_context *rng)
 			}
 		}
 
-		r = falcon_expand_privkey(expkey, expkey_len,
-			privkey, privkey_len, tmpek, tmpek_len);
-		if (r != 0) {
-			fprintf(stderr, "expand_privkey failed: %d\n", r);
-			exit(EXIT_FAILURE);
-		}
-
-		sig_len = FALCON_SIG_COMPRESSED_MAXSIZE(logn);
-		memset(sig, 0, sig_len);
-		r = falcon_sign_tree(rng, sig, &sig_len, FALCON_SIG_COMPRESSED,
-			expkey,
-			"data1", 5, tmpst, tmpst_len);
-		if (r != 0) {
-			fprintf(stderr, "sign_tree failed: %d\n", r);
-			exit(EXIT_FAILURE);
-		}
-		r = falcon_verify(sig, sig_len, FALCON_SIG_COMPRESSED,
-			pubkey, pubkey_len, "data1", 5, tmpvv, tmpvv_len);
-		if (r != 0) {
-			fprintf(stderr, "verify2 failed: %d\n", r);
-			exit(EXIT_FAILURE);
-		}
-		if (logn >= 5) {
-			r = falcon_verify(sig, sig_len, FALCON_SIG_COMPRESSED,
-				pubkey, pubkey_len, "data2", 5,
-				tmpvv, tmpvv_len);
-			if (r != FALCON_ERR_BADSIG) {
-				fprintf(stderr, "wrong verify2 err: %d\n", r);
-				exit(EXIT_FAILURE);
-			}
-		}
-
-		sigpad_len = FALCON_SIG_PADDED_SIZE(logn);
-		memset(sigpad, 0, sigpad_len);
-		r = falcon_sign_tree(rng, sigpad, &sigpad_len,
-			FALCON_SIG_PADDED,
-			expkey,
-			"data1", 5, tmpst, tmpst_len);
-		if (r != 0) {
-			fprintf(stderr, "sign_tree(padded) failed: %d\n", r);
-			exit(EXIT_FAILURE);
-		}
-		r = falcon_verify(sigpad, sigpad_len, FALCON_SIG_PADDED,
-			pubkey, pubkey_len, "data1", 5, tmpvv, tmpvv_len);
-		if (r != 0) {
-			fprintf(stderr, "verify2(padded) failed: %d\n", r);
-			exit(EXIT_FAILURE);
-		}
-		if (logn >= 5) {
-			r = falcon_verify(sigpad, sigpad_len, FALCON_SIG_PADDED,
-				pubkey, pubkey_len, "data2", 5,
-				tmpvv, tmpvv_len);
-			if (r != FALCON_ERR_BADSIG) {
-				fprintf(stderr,
-					"wrong verify2(padded) err: %d\n", r);
-				exit(EXIT_FAILURE);
-			}
-		}
-
-		sigct_len = FALCON_SIG_CT_SIZE(logn);
-		memset(sigct, 0, sigct_len);
-		r = falcon_sign_tree(rng, sigct, &sigct_len, FALCON_SIG_CT,
-			expkey,
-			"data1", 5, tmpst, tmpst_len);
-		if (r != 0) {
-			fprintf(stderr, "sign_tree(ct) failed: %d\n", r);
-			exit(EXIT_FAILURE);
-		}
-		r = falcon_verify(sigct, sigct_len, FALCON_SIG_CT,
-			pubkey, pubkey_len, "data1", 5, tmpvv, tmpvv_len);
-		if (r != 0) {
-			fprintf(stderr, "verify2(ct) failed: %d\n", r);
-			exit(EXIT_FAILURE);
-		}
-		if (logn >= 5) {
-			r = falcon_verify(sigct, sigct_len, FALCON_SIG_CT,
-				pubkey, pubkey_len, "data2", 5,
-				tmpvv, tmpvv_len);
-			if (r != FALCON_ERR_BADSIG) {
-				fprintf(stderr,
-					"wrong verify2(ct) err: %d\n", r);
-				exit(EXIT_FAILURE);
-			}
-		}
-
 		printf(".");
 		fflush(stdout);
 	}
 
 	xfree(pubkey);
-	xfree(pubkey2);
 	xfree(privkey);
 	xfree(sig);
 	xfree(sigpad);
 	xfree(sigct);
-	xfree(expkey);
 	xfree(tmpkg);
-	xfree(tmpmp);
 	xfree(tmpsd);
-	xfree(tmpst);
 	xfree(tmpvv);
-	xfree(tmpek);
 }
 
 static void
@@ -4615,7 +4490,6 @@ test_nist_KAT(unsigned logn, const char *srefhash)
 	uint8_t hhv[20], hhref[20];
 	uint8_t *msg, *sk, *pk, *sm, *tmp;
 	size_t n, sk_len, pk_len, over_len;
-	fpr *esk;
 	sha1_context hhc;
 
 	n = (size_t)1 << logn;
@@ -4635,7 +4509,6 @@ test_nist_KAT(unsigned logn, const char *srefhash)
 	sm = xmalloc(3300 + over_len);
 
 	tmp = xmalloc((size_t)84 << logn);
-	esk = xmalloc((size_t)(8 * logn + 40) << logn);
 
 	sha1_print_line_with_int(&hhc, "# Falcon-", (unsigned)n);
 	sha1_print_line(&hhc, "");
@@ -4652,7 +4525,7 @@ test_nist_KAT(unsigned logn, const char *srefhash)
 		int8_t *f, *g, *F, *G;
 		uint16_t *h;
 		uint16_t *hm;
-		int16_t *sig, *sig2;
+		int16_t *sig;
 		inner_shake256_context sc;
 		size_t u, v;
 
@@ -4663,7 +4536,6 @@ test_nist_KAT(unsigned logn, const char *srefhash)
 		h = (uint16_t *)(G + n);
 		hm = h + n;
 		sig = (int16_t *)(hm + n);
-		sig2 = sig + n;
 
 		/*
 		 * Generate test seed and message.
@@ -4748,17 +4620,6 @@ test_nist_KAT(unsigned logn, const char *srefhash)
 		Zf(sign_dyn)(sig, &sc, f, g, F, G, hm, logn, tmp);
 
 		/*
-		 * Expand the private key and sign again the message,
-		 * and check that the same signature is obtained.
-		 */
-		Zf(expand_privkey)(esk, f, g, F, G, logn, tmp);
-		inner_shake256_init(&sc);
-		inner_shake256_inject(&sc, seed2, 48);
-		inner_shake256_flip(&sc);
-		Zf(sign_tree)(sig2, &sc, esk, hm, logn, tmp);
-		check_eq(sig, sig2, n * sizeof *sig, "Sign dyn/tree mismatch");
-
-		/*
 		 * Verify the signature.
 		 */
 		Zf(to_ntt_monty)(h, logn);
@@ -4809,7 +4670,6 @@ test_nist_KAT(unsigned logn, const char *srefhash)
 	xfree(sm);
 
 	xfree(tmp);
-	xfree(esk);
 
 	sha1_out(&hhc, hhv);
 	printf(" ");
@@ -4833,167 +4693,6 @@ test_nist_KAT(unsigned logn, const char *srefhash)
 
 /* ===================================================================== */
 
-#if 0
-/* unused */
-static void
-test_speed_falcon(unsigned logn, uint8_t *tmp)
-{
-	size_t n;
-	int8_t *f, *g, *F, *G;
-	uint16_t *h, *hm;
-	fpr *expanded_key;
-	int16_t *sig;
-	uint8_t *tt, *tt2;
-	inner_shake256_context rng;
-	uint8_t seed[32];
-	unsigned long num;
-
-	n = (size_t)1 << logn;
-	printf(" %4zu    ", n);
-	fflush(stdout);
-
-	if (!Zf(get_seed)(seed, sizeof seed)) {
-		memset(seed, 0, sizeof seed);
-		seed[0] = logn;
-	}
-	inner_shake256_init(&rng);
-	inner_shake256_inject(&rng, seed, sizeof seed);
-	inner_shake256_flip(&rng);
-
-	f = (int8_t *)tmp;
-	g = f + n;
-	F = g + n;
-	G = F + n;
-	h = (uint16_t *)(G + n);
-	hm = h + n;
-	sig = (int16_t *)(hm + n);
-	tt = (uint8_t *)(sig + n);
-	if (logn == 1) {
-		tt += 4;
-	}
-
-	num = 1;
-	for (;;) {
-		clock_t begin, end;
-		unsigned long c;
-		double d;
-
-		begin = clock();
-		for (c = 0; c < num; c ++) {
-			Zf(keygen)(&rng, f, g, F, G, h, logn, tt);
-		}
-		end = clock();
-		d = (double)(end - begin) / (double)CLOCKS_PER_SEC;
-		if (d >= 2.0) {
-			printf(" %7.2f     ", d * 1000.0 / (double)num);
-			fflush(stdout);
-			break;
-		}
-		num <<= 1;
-	}
-
-	num = 1;
-	for (;;) {
-		uint8_t msg[50];  /* nonce + message */
-		inner_shake256_context sc;
-		clock_t begin, end;
-		unsigned long c;
-		double d;
-
-		inner_shake256_extract(&rng, msg, sizeof msg);
-
-		inner_shake256_init(&sc);
-		inner_shake256_inject(&sc, msg, sizeof msg);
-		inner_shake256_flip(&sc);
-		Zf(hash_to_point_vartime)(&sc, hm, logn);
-
-		begin = clock();
-		for (c = 0; c < num; c ++) {
-			Zf(sign_dyn)(sig, &rng, f, g, F, G, hm, logn, tt);
-		}
-		end = clock();
-		d = (double)(end - begin) / (double)CLOCKS_PER_SEC;
-		if (d >= 2.0) {
-			printf(" %8.2f     ", (double)num / d);
-			fflush(stdout);
-			break;
-		}
-		num <<= 1;
-	}
-
-	expanded_key = (fpr *)tt;
-	tt2 = (uint8_t *)expanded_key + (8 * logn + 40) * n;
-	Zf(expand_privkey)(expanded_key, f, g, F, G, logn, tt2);
-
-	num = 1;
-	for (;;) {
-		uint8_t msg[50];  /* nonce + message */
-		inner_shake256_context sc;
-		clock_t begin, end;
-		unsigned long c;
-		double d;
-
-		inner_shake256_extract(&rng, msg, sizeof msg);
-
-		inner_shake256_init(&sc);
-		inner_shake256_inject(&sc, msg, sizeof msg);
-		inner_shake256_flip(&sc);
-		Zf(hash_to_point_vartime)(&sc, hm, logn);
-
-		begin = clock();
-		for (c = 0; c < num; c ++) {
-			Zf(sign_tree)(sig, &rng, expanded_key, hm, logn, tt2);
-		}
-		end = clock();
-		d = (double)(end - begin) / (double)CLOCKS_PER_SEC;
-		if (d >= 2.0) {
-			printf(" %8.2f     ", (double)num / d);
-			fflush(stdout);
-			break;
-		}
-		num <<= 1;
-	}
-
-	Zf(to_ntt_monty)(h, logn);
-
-	num = 1;
-	for (;;) {
-		clock_t begin, end;
-		unsigned long c;
-		double d;
-
-		begin = clock();
-		for (c = 0; c < num; c ++) {
-			Zf(verify_raw)(hm, sig, h, logn, tt);
-		}
-		end = clock();
-		d = (double)(end - begin) / (double)CLOCKS_PER_SEC;
-		if (d >= 2.0) {
-			printf("%9.2f\n", (double)num / d);
-			fflush(stdout);
-			break;
-		}
-		num <<= 1;
-	}
-}
-
-static void
-test_speed(void)
-{
-	size_t tlen;
-	uint8_t *tmp;
-
-	tlen = 182272;
-	tmp = xmalloc(tlen);
-	printf("degree   keygen(ms)   sign/s(dyn)   sign/s(tree)   vrfy/s\n");
-	fflush(stdout);
-	test_speed_falcon(8, tmp);
-	test_speed_falcon(9, tmp);
-	test_speed_falcon(10, tmp);
-	xfree(tmp);
-}
-#endif
-
 int
 main(void)
 {
@@ -5010,7 +4709,6 @@ main(void)
 	test_external_API();
 	test_nist_KAT(9, "a57400cbaee7109358859a56c735a3cf048a9da2");
 	test_nist_KAT(10, "affdeb3aa83bf9a2039fa9c17d65fd3e3b9828e2");
-	/* test_speed(); */
 
 	return 0;
 }

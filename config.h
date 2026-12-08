@@ -108,33 +108,4 @@
 #define FALCON_UNALIGNED   1
  */
 
-/*
- * Use an explicit OS-provided source of randomness for seeding (for the
- * Zf(get_seed)() function implementation). Three possible sources are
- * defined:
- *
- *  - getentropy() system call
- *  - /dev/urandom special file
- *  - CryptGenRandom() function call
- *
- * More than one source may be enabled, in which case they will be tried
- * in the order above, until a success is reached.
- *
- * By default, sources are enabled at compile-time based on these
- * conditions:
- *
- *  - getentropy(): target is one of: Linux with Glibc-2.25+, FreeBSD 12+,
- *    or OpenBSD.
- *  - /dev/urandom: target is a Unix-like system (including Linux,
- *    FreeBSD, NetBSD, OpenBSD, DragonFly, macOS, Android, Solaris, AIX).
- *  - CryptGenRandom(): target is Windows (Win32 or Win64).
- *
- * On most small embedded systems, none will be enabled and Zf(get_seed)()
- * will always return 0. Applications will need to provide their own seeds.
- *
-#define FALCON_RAND_GETENTROPY   1
-#define FALCON_RAND_URANDOM      1
-#define FALCON_RAND_WIN32        1
- */
-
 #endif

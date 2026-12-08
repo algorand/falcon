@@ -127,51 +127,6 @@
 #error Only the emulated floating-point code is available (see config.h)
 #endif
 
-// yyySUPERCOP+0
-/*
- * For seed generation from the operating system:
- *  - On Linux and glibc-2.25+, FreeBSD 12+ and OpenBSD, use getentropy().
- *  - On Unix-like systems, use /dev/urandom (including as a fallback
- *    for failed getentropy() calls).
- *  - On Windows, use CryptGenRandom().
- */
-
-#ifndef FALCON_RAND_GETENTROPY
-#if (defined __linux__ && defined __GLIBC__ \
-	&& (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 25))) \
-	|| (defined __FreeBSD__ && __FreeBSD__ >= 12) \
-	|| defined __OpenBSD__
-#define FALCON_RAND_GETENTROPY   1
-#else
-#define FALCON_RAND_GETENTROPY   0
-#endif
-#endif
-
-#ifndef FALCON_RAND_URANDOM
-#if defined _AIX \
-	|| defined __ANDROID__ \
-	|| defined __FreeBSD__ \
-	|| defined __NetBSD__ \
-	|| defined __OpenBSD__ \
-	|| defined __DragonFly__ \
-	|| defined __linux__ \
-	|| (defined __sun && (defined __SVR4 || defined __svr4__)) \
-	|| (defined __APPLE__ && defined __MACH__)
-#define FALCON_RAND_URANDOM   1
-#else
-#define FALCON_RAND_URANDOM   0
-#endif
-#endif
-
-#ifndef FALCON_RAND_WIN32
-#if defined _WIN32 || defined _WIN64
-#define FALCON_RAND_WIN32   1
-#else
-#define FALCON_RAND_WIN32   0
-#endif
-#endif
-// yyySUPERCOP-
-
 // yyyNIST- yyyPQCLEAN-
 
 // yyyPQCLEAN+0 yyySUPERCOP+0
@@ -414,47 +369,6 @@ int Zf(complete_private)(int8_t *G,
 	const int8_t *f, const int8_t *g, const int8_t *F,
 	unsigned logn, uint8_t *tmp);
 
-/*
- * Test whether a given polynomial is invertible modulo phi and q.
- * Polynomial coefficients are small integers.
- *
- * tmp[] must have 16-bit alignment.
- */
-int Zf(is_invertible)(
-	const int16_t *s2, unsigned logn, uint8_t *tmp);
-
-/*
- * Count the number of elements of value zero in the NTT representation
- * of the given polynomial: this is the number of primitive 2n-th roots
- * of unity (modulo q = 12289) that are roots of the provided polynomial
- * (taken modulo q).
- *
- * tmp[] must have 16-bit alignment.
- */
-int Zf(count_nttzero)(const int16_t *sig, unsigned logn, uint8_t *tmp);
-
-/*
- * Internal signature verification with public key recovery:
- *   h[]       receives the public key (NOT in NTT/Montgomery format)
- *   c0[]      contains the hashed nonce+message
- *   s1[]      is the first signature half
- *   s2[]      is the second signature half
- *   logn      is the degree log
- *   tmp[]     temporary, must have at least 2*2^logn bytes
- * Returned value is 1 on success, 0 on error. Success is returned if
- * the signature is a short enough vector; in that case, the public
- * key has been written to h[]. However, the caller must still
- * verify that h[] is the correct value (e.g. with regards to a known
- * hash of the public key).
- *
- * h[] may not overlap with any of the other arrays.
- *
- * tmp[] must have 16-bit alignment.
- */
-int Zf(verify_recover)(uint16_t *h,
-	const uint16_t *c0, const int16_t *s1, const int16_t *s2,
-	unsigned logn, uint8_t *tmp);
-
 /* ==================================================================== */
 /*
  * Implementation of floating-point real numbers (fpr.h, fpr.c).
@@ -564,15 +478,7 @@ int Zf(verify_recover)(uint16_t *h,
  *
  * A PRNG based on ChaCha20 is implemented; it is seeded from a SHAKE256
  * context (flipped) and is used for bulk pseudorandom generation.
- * A system-dependent seed generator is also provided.
  */
-
-/*
- * Obtain a random seed from the system RNG.
- *
- * Returned value is 1 on success, 0 on error.
- */
-int Zf(get_seed)(void *seed, size_t seed_len);
 
 /*
  * Structure for a PRNG. This includes a large buffer so that values
@@ -606,11 +512,6 @@ void Zf(prng_init)(prng *p, inner_shake256_context *src);
  * is declared here only so that prng_get_u64() may be inlined.
  */
 void Zf(prng_refill)(prng *p);
-
-/*
- * Get some bytes from a PRNG.
- */
-void Zf(prng_get_bytes)(prng *p, void *dst, size_t len);
 
 /*
  * Get a 64-bit random value from a PRNG.
@@ -745,12 +646,6 @@ void Zf(poly_mulselfadj_fft)(fpr *a, unsigned logn);
 void Zf(poly_mulconst)(fpr *a, fpr x, unsigned logn);
 
 /*
- * Divide polynomial a by polynomial b, modulo X^N+1 (FFT representation).
- * a and b MUST NOT overlap.
- */
-void Zf(poly_div_fft)(fpr *restrict a, const fpr *restrict b, unsigned logn);
-
-/*
  * Given f and g (in FFT representation), compute 1/(f*adj(f)+g*adj(g))
  * (also in FFT representation). Since the result is auto-adjoint, all its
  * coordinates in FFT representation are real; as such, only the first N/2
@@ -798,16 +693,6 @@ void Zf(poly_div_autoadj_fft)(fpr *restrict a,
  */
 void Zf(poly_LDL_fft)(const fpr *restrict g00,
 	fpr *restrict g01, fpr *restrict g11, unsigned logn);
-
-/*
- * Perform an LDL decomposition of an auto-adjoint matrix G, in FFT
- * representation. This is identical to poly_LDL_fft() except that
- * g00, g01 and g11 are unmodified; the outputs d11 and l10 are written
- * in two other separate buffers provided as extra parameters.
- */
-void Zf(poly_LDLmv_fft)(fpr *restrict d11, fpr *restrict l10,
-	const fpr *restrict g00, const fpr *restrict g01,
-	const fpr *restrict g11, unsigned logn);
 
 /*
  * Apply "split" operation on a polynomial in FFT representation:
@@ -869,37 +754,6 @@ void Zf(keygen)(inner_shake256_context *rng,
 /*
  * Signature generation.
  */
-
-/*
- * Expand a private key into the B0 matrix in FFT representation and
- * the LDL tree. All the values are written in 'expanded_key', for
- * a total of (8*logn+40)*2^logn bytes.
- *
- * The tmp[] array must have room for at least 48*2^logn bytes.
- *
- * tmp[] must have 64-bit alignment.
- */
-void Zf(expand_privkey)(fpr *restrict expanded_key,
-	const int8_t *f, const int8_t *g, const int8_t *F, const int8_t *G,
-	unsigned logn, uint8_t *restrict tmp);
-
-/*
- * Compute a signature over the provided hashed message (hm); the
- * signature value is one short vector. This function uses an
- * expanded key (as generated by Zf(expand_privkey)()).
- *
- * The sig[] and hm[] buffers may overlap.
- *
- * On successful output, the start of the tmp[] buffer contains the s1
- * vector (as int16_t elements).
- *
- * The minimal size (in bytes) of tmp[] is 48*2^logn bytes.
- *
- * tmp[] must have 64-bit alignment.
- */
-void Zf(sign_tree)(int16_t *sig, inner_shake256_context *rng,
-	const fpr *restrict expanded_key,
-	const uint16_t *hm, unsigned logn, uint8_t *tmp);
 
 /*
  * Compute a signature over the provided hashed message (hm); the
@@ -965,13 +819,6 @@ void Zf(mq_iNTT)(uint16_t *a, unsigned logn);
  * Montgomery multiplication. The result f*g is written over f.
  */
 void Zf(mq_poly_montymul_ntt)(uint16_t *f, const uint16_t *g, unsigned logn);
-
-/*
- * Subtract polynomial g from polynomial f, modulo q. Result f-g is
- * written over f. Operands must be in the 0..q-1 range, as is the
- * result.
- */
-void Zf(mq_poly_sub)(uint16_t *f, const uint16_t *g, unsigned logn);
 
 /*
  * Subtraction modulo q. Operands must be in the 0..q-1 range, as is

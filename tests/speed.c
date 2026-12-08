@@ -135,7 +135,6 @@ typedef struct {
 	size_t tmp_len;
 	uint8_t *pk;
 	uint8_t *sk;
-	uint8_t *esk;
 	uint8_t *sig;
 	size_t sig_len;
 	uint8_t *sigct;
@@ -170,6 +169,29 @@ bench_keygen(void *ctx, unsigned long num)
 	return 0;
 }
 
+/*
+ * Sign the provided data with a fresh nonce obtained from the RNG: this
+ * is falcon_sign_dyn_finish() with the nonce generation and the hashing
+ * of the data done here.
+ */
+static int
+sign_dyn_oneshot(shake256_context *rng,
+	void *sig, size_t *sig_len, int sig_type,
+	const void *privkey, size_t privkey_len,
+	const void *data, size_t data_len,
+	void *tmp, size_t tmp_len)
+{
+	shake256_context hd;
+	uint8_t nonce[40];
+
+	shake256_extract(rng, nonce, 40);
+	shake256_init(&hd);
+	shake256_inject(&hd, nonce, 40);
+	shake256_inject(&hd, data, data_len);
+	return falcon_sign_dyn_finish(rng, sig, sig_len, sig_type,
+		privkey, privkey_len, &hd, nonce, tmp, tmp_len);
+}
+
 static int
 bench_sign_dyn(void *ctx, unsigned long num)
 {
@@ -178,7 +200,7 @@ bench_sign_dyn(void *ctx, unsigned long num)
 	bc = ctx;
 	while (num -- > 0) {
 		bc->sig_len = FALCON_SIG_COMPRESSED_MAXSIZE(bc->logn);
-		CC(falcon_sign_dyn(&bc->rng,
+		CC(sign_dyn_oneshot(&bc->rng,
 			bc->sig, &bc->sig_len, FALCON_SIG_COMPRESSED,
 			bc->sk, FALCON_PRIVKEY_SIZE(bc->logn),
 			"data", 4, bc->tmp, bc->tmp_len));
@@ -194,56 +216,9 @@ bench_sign_dyn_ct(void *ctx, unsigned long num)
 	bc = ctx;
 	while (num -- > 0) {
 		bc->sigct_len = FALCON_SIG_CT_SIZE(bc->logn);
-		CC(falcon_sign_dyn(&bc->rng,
+		CC(sign_dyn_oneshot(&bc->rng,
 			bc->sigct, &bc->sigct_len, FALCON_SIG_CT,
 			bc->sk, FALCON_PRIVKEY_SIZE(bc->logn),
-			"data", 4, bc->tmp, bc->tmp_len));
-	}
-	return 0;
-}
-
-static int
-bench_expand_privkey(void *ctx, unsigned long num)
-{
-	bench_context *bc;
-
-	bc = ctx;
-	while (num -- > 0) {
-		CC(falcon_expand_privkey(
-			bc->esk, FALCON_EXPANDEDKEY_SIZE(bc->logn),
-			bc->sk, FALCON_PRIVKEY_SIZE(bc->logn),
-			bc->tmp, bc->tmp_len));
-	}
-	return 0;
-}
-
-static int
-bench_sign_tree(void *ctx, unsigned long num)
-{
-	bench_context *bc;
-
-	bc = ctx;
-	while (num -- > 0) {
-		bc->sig_len = FALCON_SIG_COMPRESSED_MAXSIZE(bc->logn);
-		CC(falcon_sign_tree(&bc->rng,
-			bc->sig, &bc->sig_len, FALCON_SIG_COMPRESSED,
-			bc->esk,
-			"data", 4, bc->tmp, bc->tmp_len));
-	}
-	return 0;
-}
-
-static int
-bench_sign_tree_ct(void *ctx, unsigned long num)
-{
-	bench_context *bc;
-
-	bc = ctx;
-	while (num -- > 0) {
-		bc->sigct_len = FALCON_SIG_CT_SIZE(bc->logn);
-		CC(falcon_sign_tree(&bc->rng,
-			bc->sigct, &bc->sigct_len, FALCON_SIG_CT,
-			bc->esk,
 			"data", 4, bc->tmp, bc->tmp_len));
 	}
 	return 0;
@@ -293,20 +268,14 @@ test_speed_falcon(unsigned logn, double threshold)
 	fflush(stdout);
 
 	bc.logn = logn;
-	if (shake256_init_prng_from_system(&bc.rng) != 0) {
-		fprintf(stderr, "random seeding failed\n");
-		exit(EXIT_FAILURE);
-	}
+	shake256_init_prng_from_seed(&bc.rng, "speed", 5);
 	len = FALCON_TMPSIZE_KEYGEN(logn);
 	len = maxsz(len, FALCON_TMPSIZE_SIGNDYN(logn));
-	len = maxsz(len, FALCON_TMPSIZE_SIGNTREE(logn));
-	len = maxsz(len, FALCON_TMPSIZE_EXPANDPRIV(logn));
 	len = maxsz(len, FALCON_TMPSIZE_VERIFY(logn));
 	bc.tmp = xmalloc(len);
 	bc.tmp_len = len;
 	bc.pk = xmalloc(FALCON_PUBKEY_SIZE(logn));
 	bc.sk = xmalloc(FALCON_PRIVKEY_SIZE(logn));
-	bc.esk = xmalloc(FALCON_EXPANDEDKEY_SIZE(logn));
 	bc.sig = xmalloc(FALCON_SIG_COMPRESSED_MAXSIZE(logn));
 	bc.sig_len = 0;
 	bc.sigct = xmalloc(FALCON_SIG_CT_SIZE(logn));
@@ -316,19 +285,10 @@ test_speed_falcon(unsigned logn, double threshold)
 		do_bench(&bench_keygen, &bc, threshold) / 1000000.0);
 	fflush(stdout);
 	printf(" %8.2f",
-		do_bench(&bench_expand_privkey, &bc, threshold) / 1000.0);
-	fflush(stdout);
-	printf(" %8.2f",
 		do_bench(&bench_sign_dyn, &bc, threshold) / 1000.0);
 	fflush(stdout);
 	printf(" %8.2f",
 		do_bench(&bench_sign_dyn_ct, &bc, threshold) / 1000.0);
-	fflush(stdout);
-	printf(" %8.2f",
-		do_bench(&bench_sign_tree, &bc, threshold) / 1000.0);
-	fflush(stdout);
-	printf(" %8.2f",
-		do_bench(&bench_sign_tree_ct, &bc, threshold) / 1000.0);
 	fflush(stdout);
 	printf(" %8.2f",
 		do_bench(&bench_verify, &bc, threshold) / 1000.0);
@@ -343,7 +303,6 @@ test_speed_falcon(unsigned logn, double threshold)
 	xfree(bc.tmp);
 	xfree(bc.pk);
 	xfree(bc.sk);
-	xfree(bc.esk);
 	xfree(bc.sig);
 	xfree(bc.sigct);
 }
@@ -368,12 +327,11 @@ main(int argc, char *argv[])
 		exit(EXIT_FAILURE);
 	}
 	printf("time threshold = %.4f s\n", threshold);
-	printf("kg = keygen, ek = expand private key, sd = sign (without expanded key)\n");
-	printf("st = sign (with expanded key), vv = verify\n");
-	printf("sdc, stc, vvc: like sd, st and vv, but with constant-time hash-to-point\n");
+	printf("kg = keygen, sd = sign, vv = verify\n");
+	printf("sdc, vvc: like sd and vv, but with constant-time hash-to-point\n");
 	printf("keygen in milliseconds, other values in microseconds\n");
 	printf("\n");
-	printf("degree  kg(ms)   ek(us)   sd(us)  sdc(us)   st(us)  stc(us)   vv(us)  vvc(us)\n");
+	printf("degree  kg(ms)   sd(us)  sdc(us)   vv(us)  vvc(us)\n");
 	fflush(stdout);
 	test_speed_falcon(8, threshold);
 	test_speed_falcon(9, threshold);
