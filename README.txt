@@ -25,75 +25,19 @@ falcon-det.pdf .
 This implementation is written in C and is configurable at compile
 time through macros which are documented in config.h; each macro is a
 boolean option and can be enabled or disabled in config.h and/or as a
-command-line parameter to the compiler. Several implementation
-strategies are available; however, in all cases, the same API is
-implemented.
+command-line parameter to the compiler.
 
 *** CRITICAL SECURITY WARNING ***
 
 For robust determinism across supported devices, which is needed to
 prevent a potential catastrophic security failure in the deterministic
-mode, it is STRONGLY RECOMMENDED that the following macro settings be
-used, as is done in config.h (see that file for further details):
-
-  - floating-point emulation (FALCON_FPEMU) should be enabled, in lieu
-    of native FP operations.
-
-  - "fused multiply-add" (FALCON_FMA) should be disabled, *especially*
-    if native FP operations are enabled.
-
-  - other optimizations like FALCON_AVX2 and FALCON_ASM_CORTEXM4
-    should be disabled as a cautionary measure, unless they are needed
-    for performance and can be thoroughly checked to not affect
-    determinism on the relevant signing devices.
-
-(According to the documentation below, FALCOM_FMA and FALCON_AVX2 have
-no effect when FALCON_FPEMU is enabled, but in config.h they are
-explicitly disabled as a defensive measure.)
+mode, floating-point emulation (FALCON_FPEMU in the Falcon reference
+code) is hard-coded and is no longer configurable. The other
+floating-point implementations and optimizations (FALCON_FPNATIVE,
+FALCON_AVX2, FALCON_FMA, FALCON_ASM_CORTEXM4) have been removed from
+this code (see config.h for further details).
 
 *** END CRITICAL SECURITY WARNING ***
-
-Main options are the following:
-
-  - FALCON_FPNATIVE and FALCON_FPEMU
-
-    If using FALCON_FPNATIVE, then the C 'double' type is used for all
-    floating-point operations. This is the default. This requires the
-    'double' type to implement IEEE-754 semantics, in particular
-    rounding to the exact precision of the 'binary64' type (i.e. "53
-    bits"). The Falcon implementation takes special steps to ensure
-    these properties on most common architectures. When using this
-    engine, the code _may_ need to call the standard library function
-    sqrt() (depending on the local architecture), which may in turn
-    require linking with a specific library (e.g. adding '-lm' to the
-    link command on Unix-like systems).
-
-    FALCON_FPEMU does not use the C 'double' type, but instead works
-    over only 64-bit integers and embeds its own emulation of IEEE-754
-    operations. This is slower but portable, since it will work on any
-    machine with a C99-compliant compiler.
-
-  - FALCON_AVX2 and FALCON_FMA
-
-    FALCON_AVX2, when enabled, activates the use of AVX2 compiler
-    intrinsics. This works only on x86 CPU that offer AVX2 opcodes.
-    Use of AVX2 improves performance. FALCON_AVX2 has no effect if
-    FALCON_FPEMU is used.
-
-    FALCON_FMA further enables the use for FMA ("fused multiply-add")
-    compiler intrinsics for an extra boost to performance. This
-    setting is ignored unless FALCON_FPNATIVE and FALCON_AVX2 are
-    both used. Occasionally (but rarely), use of FALCON_FMA will
-    change the keys and/or signatures generated from a given random
-    seed, impacting reproducibility of test vectors; however, this
-    has no bearing on the security of normal usage.
-
-  - FALCON_ASM_CORTEXM4
-
-    When enabled, inline assembly routines for FP emulation and SHAKE256
-    will be used. This will work only on the ARM Cortex M3, M4 and
-    compatible CPU. This assembly code is constant-time on the M4, and
-    about twice faster than the generic C code used by FALCON_FPEMU.
 
 
 USAGE
