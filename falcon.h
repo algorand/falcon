@@ -86,35 +86,28 @@ extern "C" {
  * possibly distinct from each other. For all degrees from 8 to 1024
  * (logn = 3 to 10), the following sizes are in ascending order:
  *
- *    FALCON_TMPSIZE_MAKEPUB
  *    FALCON_TMPSIZE_VERIFY
  *    FALCON_TMPSIZE_KEYGEN
- *    FALCON_TMPSIZE_SIGNTREE
- *    FALCON_TMPSIZE_EXPANDPRIV
  *    FALCON_TMPSIZE_SIGNDYN
  *
- * i.e. a temporary buffer large enough for computing signatures with
- * an expanded key ("SIGNTREE") will also be large enough for a
- * key pair generation ("KEYGEN"). For logn = 1 or 2, the same order
+ * i.e. a temporary buffer large enough for computing signatures
+ * ("SIGNDYN") will also be large enough for a
+ * key pair generation ("KEYGEN"). For logn = 1, the same order
  * holds, except that the KEYGEN buffer is larger.
  *
  * Here are the actual values for the temporary buffer sizes (in bytes):
  *
- * degree  mkpub  verify  keygen  signtree  expkey  signdyn
- *     2      13      17     285       107     111      163
- *     4      25      33     291       207     215      319
- *     8      49      65     303       407     423      631
- *    16      97     129     503       807     839     1255
- *    32     193     257     999      1607    1671     2503
- *    64     385     513    1991      3207    3335     4999
- *   128     769    1025    3975      6407    6663     9991
- *   256    1537    2049    7943     12807   13319    19975
- *   512    3073    4097   15879     25607   26631    39943
- *  1024    6145    8193   31751     51207   53255    79879
- *
- * Take care that the "expkey" column here qualifies the temporary buffer
- * for the key expansion process, but NOT the expanded key itself (which
- * has size FALCON_EXPANDEDKEY_SIZE(logn) and is larger than that).
+ * degree  verify  keygen  signdyn
+ *     2      17     285      163
+ *     4      33     291      319
+ *     8      65     303      631
+ *    16     129     503     1255
+ *    32     257     999     2503
+ *    64     513    1991     4999
+ *   128    1025    3975     9991
+ *   256    2049    7943    19975
+ *   512    4097   15879    39943
+ *  1024    8193   31751    79879
  *
  *
  * FORMATS
@@ -172,18 +165,7 @@ extern "C" {
  * All lengths are in bytes.
  *
  * A private key, in its encoded format, can be used as parameter to
- * falcon_sign_dyn(). An "expanded private key" is computed with
- * falcon_expand_privkey(), to be used with falcon_sign_tree(). The
- * expanded private key is much larger than the encoded private key, and
- * its format is not portable. Its size (in bytes) is provided by
- * FALCON_EXPANDEDKEY_SIZE. There are no specific alignment requirements
- * on expanded keys, except that the alignment of a given expanded key
- * must not change (i.e. if an expanded key is moved from address addr1
- * to address addr2, then it must hold that addr1 = addr2 mod 8).
- * Expanded private keys are meant to be used when several signatures are
- * to be computed with the same private key: amortized cost per signature
- * is about halved when using expanded private keys (for short messages,
- * and depending on underlying architecture and implementation choices).
+ * falcon_sign_dyn_finish().
  *
  *
  * USE OF SHAKE256
@@ -195,10 +177,7 @@ extern "C" {
  *    object, in output mode, from which pseudorandom data is obtained.
  *
  *    A SHAKE256 instance, to be used as a RNG, can be initialized
- *    from an explicit 48-byte seed, or from an OS-provided RNG. Using
- *    an explicit seed is meant for reproducibility of test vectors,
- *    or to be used in cases where no OS-provided RNG is available and
- *    supported.
+ *    from an explicit 48-byte seed.
  *
  *  - As the hashing mechanism for the message which should be signed.
  *    The streamed signature API exposes that SHAKE256 object, since
@@ -215,12 +194,6 @@ extern "C" {
  * compatibility, callers should be prepared to receive additional error
  * codes not included in the list below.
  */
-
-/*
- * FALCON_ERR_RANDOM is returned when the library tries to use an
- * OS-provided RNG, but either none is supported, or that RNG fails.
- */
-#define FALCON_ERR_RANDOM     -1
 
 /*
  * FALCON_ERR_SIZE is returned when a buffer has been provided to
@@ -350,35 +323,10 @@ extern "C" {
 	(((logn) <= 3 ? 272u : (28u << (logn))) + (3u << (logn)) + 7)
 
 /*
- * Temporary buffer size for computing the pubic key from the private key.
- */
-#define FALCON_TMPSIZE_MAKEPUB(logn) \
-	((6u << (logn)) + 1)
-
-/*
  * Temporary buffer size for generating a signature ("dynamic" variant).
  */
 #define FALCON_TMPSIZE_SIGNDYN(logn) \
 	((78u << (logn)) + 7)
-
-/*
- * Temporary buffer size for generating a signature ("tree" variant, with
- * an expanded key).
- */
-#define FALCON_TMPSIZE_SIGNTREE(logn) \
-	((50u << (logn)) + 7)
-
-/*
- * Temporary buffer size for expanding a private key.
- */
-#define FALCON_TMPSIZE_EXPANDPRIV(logn) \
-	((52u << (logn)) + 7)
-
-/*
- * Size of an expanded private key.
- */
-#define FALCON_EXPANDEDKEY_SIZE(logn) \
-	(((8u * (logn) + 40) << (logn)) + 8)
 
 /*
  * Temporary buffer size for verifying a signature.
@@ -442,16 +390,6 @@ void shake256_extract(shake256_context *sc, void *out, size_t len);
 void shake256_init_prng_from_seed(shake256_context *sc,
 	const void *seed, size_t seed_len);
 
-/*
- * Initialize a SHAKE256 context as a PRNG, using an initial seed from
- * the OS-provided RNG. If there is no known/supported OS-provided RNG,
- * or if that RNG fails, then the context is not properly initialized
- * and FALCON_ERR_RANDOM is returned.
- *
- * Returned value: 0 on success, or a negative error code.
- */
-int shake256_init_prng_from_system(shake256_context *sc);
-
 /* ==================================================================== */
 /*
  * Key pair generation.
@@ -467,7 +405,7 @@ int shake256_init_prng_from_system(shake256_context *sc);
  *
  * The source of randomness is the provided SHAKE256 context *rng, which
  * must have been already initialized, seeded, and set to output mode (see
- * shake256_init_prng_from_seed() and shake256_init_prng_from_system()).
+ * shake256_init_prng_from_seed()).
  *
  * The new private key is written in the buffer pointed to by privkey.
  * The size of that buffer must be specified in privkey_len; if that
@@ -483,8 +421,7 @@ int shake256_init_prng_from_system(shake256_context *sc);
  *
  * If pubkey is NULL then pubkey_len is ignored; the private key will
  * still be generated and written to privkey[], but the public key
- * won't be written anywhere. The public key can be later on recomputed
- * from the private key with falcon_make_public().
+ * won't be written anywhere.
  *
  * The tmp[] buffer is used to hold temporary values. Its size tmp_len
  * MUST be at least FALCON_TMPSIZE_KEYGEN(logn) bytes.
@@ -499,30 +436,6 @@ int falcon_keygen_make(
 	void *tmp, size_t tmp_len);
 
 /*
- * Recompute the public key from the private key.
- *
- * The private key is provided encoded. This function decodes the
- * private key and verifies that its length (in bytes) is exactly
- * the provided value privkey_len (trailing extra bytes are not
- * tolerated).
- *
- * The public key is written in the buffer pointed to by pubkey. The
- * size (in bytes) of the pubkey buffer must be provided in pubkey_len;
- * if it is too short for the public key, then FALCON_ERR_SIZE is
- * returned. The actual public key size can be obtained from the
- * FALCON_PUBKEY_SIZE() macro.
- *
- * The tmp[] buffer is used to hold temporary values. Its size tmp_len
- * MUST be at least FALCON_TMPSIZE_MAKEPUB(logn) bytes.
- *
- * Returned value: 0 on success, or a negative error code.
- */
-int falcon_make_public(
-	void *pubkey, size_t pubkey_len,
-	const void *privkey, size_t privkey_len,
-	void *tmp, size_t tmp_len);
-
-/*
  * Get the Falcon degree from an encoded private key, public key or
  * signature. Returned value is the logarithm of the degree (1 to 10),
  * or a negative error code.
@@ -531,126 +444,15 @@ int falcon_get_logn(const void *obj, size_t len);
 
 /* ==================================================================== */
 /*
- * Signature generation.
- */
-
-/*
- * Sign the data provided in buffer data[] (of length data_len bytes),
- * using the private key held in privkey[] (of length privkey_len bytes).
- *
- * The source of randomness is the provided SHAKE256 context *rng, which
- * must have been already initialized, seeded, and set to output mode (see
- * shake256_init_prng_from_seed() and shake256_init_prng_from_system()).
- *
- * The signature is written in sig[]. The caller must set *sig_len to
- * the maximum size of sig[]; if the signature computation is
- * successful, then *sig_len will be set to the actual length of the
- * signature. The signature length depends on the signature type,
- * which is specified with the sig_type parameter to one of the three
- * defined values FALCON_SIG_COMPRESSED, FALCON_SIG_PADDED or
- * FALCON_SIG_CT; for the last two of these, the signature length is
- * fixed (for a given Falcon degree).
- *
- * Regardless of the signature type, the process is constant-time with
- * regard to the private key. When sig_type is FALCON_SIG_CT, it is also
- * constant-time with regard to the signature value and the message data,
- * i.e. no information on the signature and the message may be inferred
- * from timing-related side channels.
- *
- * The tmp[] buffer is used to hold temporary values. Its size tmp_len
- * MUST be at least FALCON_TMPSIZE_SIGNDYN(logn) bytes.
- *
- * Returned value: 0 on success, or a negative error code.
- */
-int falcon_sign_dyn(shake256_context *rng,
-	void *sig, size_t *sig_len, int sig_type,
-	const void *privkey, size_t privkey_len,
-	const void *data, size_t data_len,
-	void *tmp, size_t tmp_len);
-
-/*
- * Expand a private key. The provided Falcon private key (privkey, of
- * size privkey_len bytes) is decoded and expanded into expanded_key[].
- *
- * The expanded_key[] buffer has size expanded_key_len, which MUST be at
- * least FALCON_EXPANDEDKEY_SIZE(logn) bytes (where 'logn' qualifies the
- * Falcon degree encoded in the private key and can be obtained with
- * falcon_get_logn()). Expanded key contents have an internal,
- * implementation-specific format. Expanded keys may be moved in RAM
- * only if their 8-byte alignment remains unchanged.
- *
- * The tmp[] buffer is used to hold temporary values. Its size tmp_len
- * MUST be at least FALCON_TMPSIZE_EXPANDPRIV(logn) bytes.
- *
- * Returned value: 0 on success, or a negative error code.
- */
-int falcon_expand_privkey(void *expanded_key, size_t expanded_key_len,
-	const void *privkey, size_t privkey_len,
-	void *tmp, size_t tmp_len);
-
-/*
- * Sign the data provided in buffer data[] (of length data_len bytes),
- * using the expanded private key held in expanded_key[], as generated
- * by falcon_expand_privkey().
- *
- * The source of randomness is the provided SHAKE256 context *rng, which
- * must have been already initialized, seeded, and set to output mode (see
- * shake256_init_prng_from_seed() and shake256_init_prng_from_system()).
- *
- * The signature is written in sig[]. The caller must set *sig_len to
- * the maximum size of sig[]; if the signature computation is
- * successful, then *sig_len will be set to the actual length of the
- * signature. The signature length depends on the signature type,
- * which is specified with the sig_type parameter to one of the three
- * defined values FALCON_SIG_COMPRESSED, FALCON_SIG_PADDED or
- * FALCON_SIG_CT; for the last two of these, the signature length is
- * fixed (for a given Falcon degree).
- *
- * Regardless of the signature type, the process is constant-time with
- * regard to the private key. When sig_type is FALCON_SIG_CT, it is also
- * constant-time with regard to the signature value and the message data,
- * i.e. no information on the signature and the message may be inferred
- * from timing-related side channels.
- *
- * The tmp[] buffer is used to hold temporary values. Its size tmp_len
- * MUST be at least FALCON_TMPSIZE_SIGNTREE(logn) bytes.
- *
- * Returned value: 0 on success, or a negative error code.
- */
-int falcon_sign_tree(shake256_context *rng,
-	void *sig, size_t *sig_len, int sig_type,
-	const void *expanded_key,
-	const void *data, size_t data_len,
-	void *tmp, size_t tmp_len);
-
-/* ==================================================================== */
-/*
  * Signature generation, streamed API.
  *
  * In the streamed API, the caller performs the data hashing externally.
- * An initialization function (falcon_sign_start()) is first called; it
- * generates and returns a random 40-byte nonce value; it also initializes
+ * The caller chooses a 40-byte nonce value, initializes
  * a SHAKE256 context and injects the nonce value in that context. The
  * caller must then inject the data to sign in the SHAKE256 context, and
- * finally call falcon_sign_dyn_finish() or falcon_sign_tree_finish() to
+ * finally call falcon_sign_dyn_finish() to
  * finalize the signature generation.
  */
-
-/*
- * Start a signature generation context.
- *
- * A 40-byte nonce is generated and written in nonce[]. The *hash_data
- * context is also initialized, and the nonce is injected in that context.
- *
- * The source of randomness is the provided SHAKE256 context *rng, which
- * must have been already initialized, seeded, and set to output mode (see
- * shake256_init_prng_from_seed() and shake256_init_prng_from_system()).
- *
- * Returned value: 0 on success, or a negative error code.
- */
-int falcon_sign_start(shake256_context *rng,
-	void *nonce,
-	shake256_context *hash_data);
 
 /*
  * Finish a signature generation operation, using the private key held
@@ -659,13 +461,13 @@ int falcon_sign_start(shake256_context *rng,
  * in input mode (i.e. not yet flipped to output mode). That context is
  * modified in the process.
  *
- * The nonce value (which was used at the start of the hashing process,
- * usually as part of a falcon_sign_start() call) must be provided again,
+ * The nonce value (which was used at the start of the hashing process)
+ * must be provided again,
  * because it is encoded into the signature. The nonce length is 40 bytes.
  *
  * The source of randomness is the provided SHAKE256 context *rng, which
  * must have been already initialized, seeded, and set to output mode (see
- * shake256_init_prng_from_seed() and shake256_init_prng_from_system()).
+ * shake256_init_prng_from_seed()).
  *
  * The signature is written in sig[]. The caller must set *sig_len to
  * the maximum size of sig[]; if the signature computation is
@@ -690,48 +492,6 @@ int falcon_sign_start(shake256_context *rng,
 int falcon_sign_dyn_finish(shake256_context *rng,
 	void *sig, size_t *sig_len, int sig_type,
 	const void *privkey, size_t privkey_len,
-	shake256_context *hash_data, const void *nonce,
-	void *tmp, size_t tmp_len);
-
-/*
- * Finish a signature generation operation, using the expanded private
- * key held in expanded_key[] (as obtained from
- * falcon_expand_privkey()). The hashed nonce + message is provided as
- * the SHAKE256 context *hash_data, which must still be in input mode
- * (i.e. not yet flipped to output mode). That context is modified in
- * the process.
- *
- * The nonce value (which was used at the start of the hashing process,
- * usually as part of a falcon_sign_start() call) must be provided again,
- * because it is encoded into the signature. The nonce length is 40 bytes.
- *
- * The source of randomness is the provided SHAKE256 context *rng, which
- * must have been already initialized, seeded, and set to output mode (see
- * shake256_init_prng_from_seed() and shake256_init_prng_from_system()).
- *
- * The signature is written in sig[]. The caller must set *sig_len to
- * the maximum size of sig[]; if the signature computation is
- * successful, then *sig_len will be set to the actual length of the
- * signature. The signature length depends on the signature type,
- * which is specified with the sig_type parameter to one of the three
- * defined values FALCON_SIG_COMPRESSED, FALCON_SIG_PADDED or
- * FALCON_SIG_CT; for the last two of these, the signature length is
- * fixed (for a given Falcon degree).
- *
- * Regardless of the signature type, the process is constant-time with
- * regard to the private key. When sig_type is FALCON_SIG_CT, it is also
- * constant-time with regard to the signature value and the message data,
- * i.e. no information on the signature and the message may be inferred
- * from timing-related side channels.
- *
- * The tmp[] buffer is used to hold temporary values. Its size tmp_len
- * MUST be at least FALCON_TMPSIZE_SIGNTREE(logn) bytes.
- *
- * Returned value: 0 on success, or a negative error code.
- */
-int falcon_sign_tree_finish(shake256_context *rng,
-	void *sig, size_t *sig_len, int sig_type,
-	const void *expanded_key,
 	shake256_context *hash_data, const void *nonce,
 	void *tmp, size_t tmp_len);
 

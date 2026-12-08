@@ -470,26 +470,6 @@ Zf(poly_mulconst)(fpr *a, fpr x, unsigned logn)
 
 /* see inner.h */
 void
-Zf(poly_div_fft)(
-	fpr *restrict a, const fpr *restrict b, unsigned logn)
-{
-	size_t n, hn, u;
-
-	n = (size_t)1 << logn;
-	hn = n >> 1;
-	for (u = 0; u < hn; u ++) {
-		fpr a_re, a_im, b_re, b_im;
-
-		a_re = a[u];
-		a_im = a[u + hn];
-		b_re = b[u];
-		b_im = b[u + hn];
-		FPC_DIV(a[u], a[u + hn], a_re, a_im, b_re, b_im);
-	}
-}
-
-/* see inner.h */
-void
 Zf(poly_invnorm2_fft)(fpr *restrict d,
 	const fpr *restrict a, const fpr *restrict b, unsigned logn)
 {
@@ -600,35 +580,6 @@ Zf(poly_LDL_fft)(
 		FPC_SUB(g11[u], g11[u + hn], g11_re, g11_im, g01_re, g01_im);
 		g01[u] = mu_re;
 		g01[u + hn] = fpr_neg(mu_im);
-	}
-}
-
-/* see inner.h */
-void
-Zf(poly_LDLmv_fft)(
-	fpr *restrict d11, fpr *restrict l10,
-	const fpr *restrict g00, const fpr *restrict g01,
-	const fpr *restrict g11, unsigned logn)
-{
-	size_t n, hn, u;
-
-	n = (size_t)1 << logn;
-	hn = n >> 1;
-	for (u = 0; u < hn; u ++) {
-		fpr g00_re, g00_im, g01_re, g01_im, g11_re, g11_im;
-		fpr mu_re, mu_im;
-
-		g00_re = g00[u];
-		g00_im = g00[u + hn];
-		g01_re = g01[u];
-		g01_im = g01[u + hn];
-		g11_re = g11[u];
-		g11_im = g11[u + hn];
-		FPC_DIV(mu_re, mu_im, g01_re, g01_im, g00_re, g00_im);
-		FPC_MUL(g01_re, g01_im, mu_re, mu_im, g01_re, fpr_neg(g01_im));
-		FPC_SUB(d11[u], d11[u + hn], g11_re, g11_im, g01_re, g01_im);
-		l10[u] = mu_re;
-		l10[u + hn] = fpr_neg(mu_im);
 	}
 }
 
