@@ -56,19 +56,6 @@
  *    alignment. What happens on unaligned access depends on the
  *    underlying architecture, ranging from a slight time penalty
  *    to immediate termination of the process.
- *
- *  - Some functions rely on specific rounding rules and precision for
- *    floating-point numbers. On some systems (in particular 32-bit x86
- *    with the 387 FPU), this requires setting an hardware control
- *    word. The caller MUST use set_fpu_cw() to ensure proper precision:
- *
- *      oldcw = set_fpu_cw(2);
- *      Zf(sign_dyn)(...);
- *      set_fpu_cw(oldcw);
- *
- *    On systems where the native floating-point precision is already
- *    proper, or integer-based emulation is used, the set_fpu_cw()
- *    function does nothing, so it can be called systematically.
  */
 
 // yyyPQCLEAN+0 yyyNIST+0 yyySUPERCOP+0
@@ -199,28 +186,6 @@
 #define Zf_(prefix, name)    Zf__(prefix, name)
 #define Zf__(prefix, name)   prefix ## _ ## name  
 // yyyPQCLEAN- yyySUPERCOP-
-
-/*
- * Some computations with floating-point elements, in particular
- * rounding to the nearest integer, rely on operations using _exactly_
- * the precision of IEEE-754 binary64 type (i.e. 52 bits). On 32-bit
- * x86, the 387 FPU may be used (depending on the target OS) and, in
- * that case, may use more precision bits (i.e. 64 bits, for an 80-bit
- * total type length); to prevent miscomputations, we define an explicit
- * function that modifies the precision in the FPU control word.
- *
- * set_fpu_cw() sets the precision to the provided value, and returns
- * the previously set precision; callers are supposed to restore the
- * previous precision on exit. The correct (52-bit) precision is
- * configured with the value "2". On unsupported compilers, or on
- * targets other than 32-bit x86, or when the native 'double' type is
- * not used, the set_fpu_cw() function does nothing at all.
- */
-static inline unsigned
-set_fpu_cw(unsigned x)
-{
-	return x;
-}
 
 // yyyPQCLEAN+0
 /*
@@ -895,7 +860,6 @@ void Zf(poly_merge_fft)(fpr *restrict f,
  * be recomputed from f, g and F).
  *
  * tmp[] must have 64-bit alignment.
- * This function uses floating-point rounding (see set_fpu_cw()).
  */
 void Zf(keygen)(inner_shake256_context *rng,
 	int8_t *f, int8_t *g, int8_t *F, int8_t *G, uint16_t *h,
@@ -914,7 +878,6 @@ void Zf(keygen)(inner_shake256_context *rng,
  * The tmp[] array must have room for at least 48*2^logn bytes.
  *
  * tmp[] must have 64-bit alignment.
- * This function uses floating-point rounding (see set_fpu_cw()).
  */
 void Zf(expand_privkey)(fpr *restrict expanded_key,
 	const int8_t *f, const int8_t *g, const int8_t *F, const int8_t *G,
@@ -933,7 +896,6 @@ void Zf(expand_privkey)(fpr *restrict expanded_key,
  * The minimal size (in bytes) of tmp[] is 48*2^logn bytes.
  *
  * tmp[] must have 64-bit alignment.
- * This function uses floating-point rounding (see set_fpu_cw()).
  */
 void Zf(sign_tree)(int16_t *sig, inner_shake256_context *rng,
 	const fpr *restrict expanded_key,
@@ -954,7 +916,6 @@ void Zf(sign_tree)(int16_t *sig, inner_shake256_context *rng,
  * The minimal size (in bytes) of tmp[] is 72*2^logn bytes.
  *
  * tmp[] must have 64-bit alignment.
- * This function uses floating-point rounding (see set_fpu_cw()).
  */
 void Zf(sign_dyn)(int16_t *sig, inner_shake256_context *rng,
 	const int8_t *restrict f, const int8_t *restrict g,

@@ -139,7 +139,6 @@ falcon_keygen_make(
 	uint8_t *atmp;
 	size_t n, u, v, sk_len, pk_len;
 	uint8_t *sk, *pk;
-	unsigned oldcw;
 
 	/*
 	 * Check parameters.
@@ -162,10 +161,8 @@ falcon_keygen_make(
 	g = f + n;
 	F = g + n;
 	atmp = align_u64(F + n);
-	oldcw = set_fpu_cw(2);
 	Zf(keygen)((inner_shake256_context *)rng,
 		f, g, F, NULL, NULL, logn, atmp);
-	set_fpu_cw(oldcw);
 
 	/*
 	 * Encode private key.
@@ -340,7 +337,6 @@ falcon_sign_dyn_finish(shake256_context *rng,
 	int16_t *sv;
 	uint8_t *atmp;
 	size_t u, v, n, es_len;
-	unsigned oldcw;
 	inner_shake256_context sav_hash_data;
 
 	/*
@@ -449,10 +445,8 @@ falcon_sign_dyn_finish(shake256_context *rng,
 				(inner_shake256_context *)hash_data,
 				hm, logn);
 		}
-		oldcw = set_fpu_cw(2);
 		Zf(sign_dyn)(sv, (inner_shake256_context *)rng,
 			f, g, F, G, hm, logn, atmp);
-		set_fpu_cw(oldcw);
 		es = sig;
 		es_len = *sig_len;
 		memcpy(es + 1, nonce, 40);
@@ -508,7 +502,6 @@ falcon_expand_privkey(void *expanded_key, size_t expanded_key_len,
 	uint8_t *atmp;
 	size_t u, v, n;
 	fpr *expkey;
-	unsigned oldcw;
 
 	/*
 	 * Get degree from private key header byte, and check
@@ -574,9 +567,7 @@ falcon_expand_privkey(void *expanded_key, size_t expanded_key_len,
 	 */
 	*(uint8_t *)expanded_key = logn;
 	expkey = align_fpr((uint8_t *)expanded_key + 1);
-	oldcw = set_fpu_cw(2);
 	Zf(expand_privkey)(expkey, f, g, F, G, logn, atmp);
-	set_fpu_cw(oldcw);
 	return 0;
 }
 
@@ -595,7 +586,6 @@ falcon_sign_tree_finish(shake256_context *rng,
 	int16_t *sv;
 	uint8_t *atmp;
 	size_t u, v, n, es_len;
-	unsigned oldcw;
 	inner_shake256_context sav_hash_data;
 
 	/*
@@ -663,10 +653,8 @@ falcon_sign_tree_finish(shake256_context *rng,
 				(inner_shake256_context *)hash_data,
 				hm, logn);
 		}
-		oldcw = set_fpu_cw(2);
 		Zf(sign_tree)(sv, (inner_shake256_context *)rng,
 			expkey, hm, logn, atmp);
-		set_fpu_cw(oldcw);
 		es = sig;
 		es_len = *sig_len;
 		memcpy(es + 1, nonce, 40);
